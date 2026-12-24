@@ -20,11 +20,11 @@ Download `GLB to Max.exe` from Releases and run it. No installer is required.
 
 ## Build from source
 
-1. Install Python 3.12 and `pip install pyinstaller`.
+1. Install Python 3.12 and `pip install pyinstaller keyring`.
 2. From the project folder, package the window:
 
 ```
-pyinstaller --noconfirm --windowed --onefile --name "GLB to Max" --distpath dist --workpath build --specpath build src\app.py
+pyinstaller --noconfirm --windowed --onefile --name "GLB to Max" --hidden-import keyring.backends.Windows --distpath dist --workpath build --specpath build src\app.py
 ```
 
 3. The exe is written to `dist\GLB to Max.exe`.
@@ -38,6 +38,16 @@ From `src`, `python test_conversion.py` should print `PASS`.
 3. Unzip the result, open 3ds Max 2023, and run the MaxScript.
 
 A Finished window stays up until you click OK.
+
+## Smart names (optional, uses Grok)
+
+Smart names is off by default. Switch on **Smart names (Grok)** in Settings and paste your own xAI API key. The key is stored in Windows Credential Manager. The field is masked.
+
+When the box is on, the app sends a compact text summary of each object and material to xAI and uses the suggested names in the Max scene. The summary holds the current name, the parent and child path, bounding-box size and centre, vertex count, material base colour, metallic, roughness, alpha mode, and texture file names. Geometry, images, and file paths are not sent.
+
+Uses your own xAI API key; xAI charges per request; object names and sizes are sent to xAI.
+
+If the key is missing or the request fails, conversion still finishes with the original names. The original object name is kept on the Max object as `glb_original_name`.
 
 ## What's supported
 

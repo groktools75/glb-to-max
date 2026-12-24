@@ -1012,12 +1012,38 @@ with redraw off
 """
 
 
-def write_maxscript(path):
-    text = SCRIPT.replace("\n", "\r\n")
+def write_maxscript(path, original_names=None):
+    source = SCRIPT if not original_names else _script_with_original_names(original_names)
+    text = source.replace("\n", "\r\n")
     if not text.endswith("\r\n"):
         text += "\r\n"
     with open(path, "w", encoding="utf-8-sig", newline="") as handle:
         handle.write(text)
+
+
+def _script_with_original_names(original_names):
+    """Keep the checked build rules. Only add the original GLB name as a user property."""
+    listed = ", ".join(_ms_string(name) for name in original_names)
+    needle = "\tnodes = #()\n\tnodes.count = nodeCount\n"
+    insert = needle + "\tlocal glbOriginalNames = #(" + listed + ")\n"
+    if needle not in SCRIPT:
+        return SCRIPT
+    text = SCRIPT.replace(needle, insert, 1)
+    mark = "\t\tobj.name = name\n\t\tparentObj = undefined\n"
+    prop = (
+        "\t\tobj.name = name\n"
+        "\t\tif glbOriginalNames != undefined and i <= glbOriginalNames.count do\n"
+        "\t\t\ttry (setUserProp obj \"glb_original_name\" glbOriginalNames[i]) catch ()\n"
+        "\t\tparentObj = undefined\n"
+    )
+    if mark not in text:
+        return SCRIPT
+    return text.replace(mark, prop, 1)
+
+
+def _ms_string(value):
+    text = str(value).replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", " ").replace("\n", " ")
+    return "\"" + text + "\""
 
 
 def ms_float(value):

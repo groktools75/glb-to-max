@@ -13,7 +13,7 @@ from session_log import event, start_session
 SCENE_NOTE = "Unzip the folder, open 3ds Max, and run the MaxScript."
 
 
-def convert_batch(glb_paths, output_dir, log, process_holder=None):
+def convert_batch(glb_paths, output_dir, log, process_holder=None, options=None):
     start_session()
     event(
         "convert",
@@ -42,7 +42,7 @@ def convert_batch(glb_paths, output_dir, log, process_holder=None):
     for glb_path, stem in zip(glb_paths, stems):
         log(f"Converting {os.path.basename(glb_path)}")
         try:
-            zip_path = convert_one(glb_path, output_dir, stem, log)
+            zip_path = convert_one(glb_path, output_dir, stem, log, options)
         except Exception as exc:
             log(f"Error: {exc}")
             failed += 1
@@ -54,7 +54,7 @@ def convert_batch(glb_paths, output_dir, log, process_holder=None):
     return succeeded, failed
 
 
-def convert_one(glb_path, output_dir, stem, log):
+def convert_one(glb_path, output_dir, stem, log, options=None):
     if not os.path.isfile(glb_path):
         raise GlbError(f"Could not find {glb_path}")
     try:
@@ -71,6 +71,11 @@ def convert_one(glb_path, output_dir, stem, log):
     )
     for warning in model.warnings:
         log(f"  {warning}")
+    applied = None
+    if options and options.get("smart_names"):
+        from smart_names import apply_smart_names
+
+        applied = apply_smart_names(glb_path, model, options, log)
     for material in model.materials:
         log("  " + _material_line(material))
     if model.textures:
@@ -88,7 +93,8 @@ def convert_one(glb_path, output_dir, stem, log):
         bin_path = os.path.join(work, bin_name)
         ms_path = os.path.join(work, ms_name)
         try:
-            info = write_scene(glb_path, bin_path, model.materials)
+            object_names = applied.get("object_names") if applied else None
+            info = write_scene(glb_path, bin_path, model.materials, object_names)
         except Exception as exc:
             event("convert", "build_scene", {"file": os.path.basename(glb_path), "scene": bin_name}, "failed", exc)
             raise
@@ -101,7 +107,8 @@ def convert_one(glb_path, output_dir, stem, log):
         )
         _log_animation(info, log)
         try:
-            write_maxscript(ms_path)
+            original_names = applied.get("original_names") if applied else None
+            write_maxscript(ms_path, original_names)
         except Exception as exc:
             event("convert", "write_maxscript", {"script": ms_name}, "failed", exc)
             raise

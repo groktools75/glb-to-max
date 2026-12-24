@@ -27,7 +27,7 @@ _COMPONENTS = {
 _WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
 
-def write_scene(glb_path, bin_path, materials):
+def write_scene(glb_path, bin_path, materials, object_names=None):
     """Write scene.bin next to the MaxScript. Returns clip ranges and warnings."""
     gltf, blob = _parse_glb(_read_file(glb_path))
     warnings = []
@@ -60,7 +60,10 @@ def write_scene(glb_path, bin_path, materials):
             node = nodes[gltf_index]
             parent = parents.get(gltf_index)
             parent_written = index_of[parent] if parent in index_of else -1
-            _write_node(handle, node, parent_written, _object_name(node, node_names, meshes_json))
+            written_name = _object_name(node, node_names, meshes_json)
+            if object_names is not None and gltf_index in object_names:
+                written_name = object_names[gltf_index]
+            _write_node(handle, node, parent_written, written_name)
         for clip in clips:
             _write_clip(handle, clip)
     return {"clips": clips, "warnings": warnings, "nodes": len(order)}

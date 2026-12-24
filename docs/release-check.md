@@ -15,6 +15,8 @@ Checked against the Windows one-file build of GLB to Max (Python 3.12.10, PyInst
 | zlib (`zlib1.dll`) | Compression library used by Python | zlib licence |
 | libffi (`libffi-8.dll`) | Used by `_ctypes` | MIT |
 | Microsoft Visual C++ runtime (`VCRUNTIME140.dll`) | Runtime used by the Python Windows build | Microsoft redistributable terms |
+| keyring 25.7.0 and its Windows backend (`keyring`, `keyring.backends.Windows`, `win32ctypes`) | Stores the optional xAI API key in Windows Credential Manager | MIT (keyring). pywin32-ctypes is BSD-3-Clause |
+| jaraco.classes, jaraco.context, jaraco.functools, more-itertools | Pulled in by keyring | MIT |
 
 Build-only tools that are **not** copied into the exe as importable app code: PyInstaller itself (beyond the bootloader and hooks above), ruff, and the test script.
 
@@ -28,19 +30,26 @@ The archive listing of the current one-file exe contains no `Max2Babylon` file, 
 
 Stored on the artist's computer:
 
-- `%APPDATA%\GLBtoMaxFBX\settings.json` — last output folder and last GLB folder
-- `%APPDATA%\GLBtoMaxFBX\logs\session-*.log` — session logs with module, step, file names, counts, and errors. File contents are not written. Older session logs are kept.
+- `%APPDATA%\GLBtoMaxFBX\settings.json` — last output folder, last GLB folder, Smart names checkbox, and Grok model name. The xAI API key is not stored here.
+- Windows Credential Manager — the optional xAI API key, under the service name `GLBtoMaxFBX`
+- `%APPDATA%\GLBtoMaxFBX\logs\session-*.log` — session logs with module, step, file names, counts, and errors. File contents are not written. The API key is not written. Older session logs are kept.
 - The zip files the artist asked it to write in the chosen output folder
 
-The app reads local GLB files and local image files next to a GLB. If a GLB points at an `http://` or `https://` image, conversion stops with an error. The source has no upload, update check, or other network send.
+The app reads local GLB files and local image files next to a GLB. If a GLB points at an `http://` or `https://` image, conversion stops with an error.
+
+Network send happens only when the artist switches on **Smart names (Grok)** and a key is stored. The app then calls `https://api.x.ai/v1/models` and `https://api.x.ai/v1/chat/completions`. It sends a compact text summary: current object and material names, parent and child path, bounding-box size and centre, vertex count, base colour, metallic, roughness, alpha mode, and texture file names. Geometry, images, file paths, and the GLB itself are not sent. The artist supplies their own xAI API key. xAI charges that account per request.
+
+When Smart names is off, the source has no upload, update check, or other network send.
 
 Tcl/Tk ships its own HTTP helper scripts inside the exe because they are part of Tcl. The GLB to Max window does not call them.
 
 ## UK GDPR notes
 
-- The app does not create an account and does not send personal data to a server.
-- Folder paths can be personal data if they contain a person's name. Settings store those folder paths on the same computer. Session logs keep file names, not full personal paths.
+- The app does not create an account.
+- Folder paths can be personal data if they contain a person's name. Settings store those folder paths on the same computer. Session logs keep file names, not full personal paths. Smart names does not send folder paths.
 - A GLB the artist converts may itself contain names or other personal data. That file stays on the artist's machine unless they copy the zip elsewhere.
+- If Smart names is switched on, object names, sizes, and material summaries are sent to xAI, a third party, using the artist's own API key. That send is opt-in. The artist should leave Smart names off if those names must not leave the computer.
+- The xAI API key is a credential. It is stored in Windows Credential Manager and is not written to settings, logs, the zip, or the repo.
 - If a public release page or download host logs IP addresses, that is the host's processing, not this app.
 - There is no telemetry in the source.
 

@@ -9,6 +9,7 @@ from tkinter import filedialog, ttk
 
 from convert import convert_batch, load_settings, save_settings
 from session_log import event, start_session
+from smart_names import KEY_PLACEHOLDER, NOTE, key_is_stored, store_api_key
 
 
 class App:
@@ -28,11 +29,14 @@ class App:
 
         self.root = tk.Tk()
         self.root.title("GLB to Max")
-        self.root.geometry("760x640")
+        self.root.geometry("760x760")
         self.root.minsize(640, 480)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
         self.output_var = tk.StringVar(value=self.settings.get("output_folder") or "")
+        self.smart_var = tk.BooleanVar(value=bool(self.settings.get("smart_names")))
+        self.model_var = tk.StringVar(value=self.settings.get("grok_model") or "")
+        self.key_var = tk.StringVar(value=KEY_PLACEHOLDER if key_is_stored(self.settings) else "")
         self._build()
         self._enable_drop()
         self.log("Add GLB files, choose an output folder, then click Convert.")
@@ -49,7 +53,7 @@ class App:
         outer.pack(fill="both", expand=True)
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(1, weight=1)
-        outer.rowconfigure(5, weight=1)
+        outer.rowconfigure(6, weight=1)
 
         ttk.Label(outer, text="Drop GLB files onto this window, or use Add GLB.").grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 6)
@@ -90,14 +94,41 @@ class App:
         self.browse_button = ttk.Button(folder, text="Browse", command=self.browse_folder)
         self.browse_button.grid(row=0, column=2, padx=(8, 0))
 
+        settings = ttk.LabelFrame(outer, text="Settings", padding=8)
+        settings.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        settings.columnconfigure(1, weight=1)
+        self.smart_check = ttk.Checkbutton(
+            settings,
+            text="Smart names (Grok)",
+            variable=self.smart_var,
+            command=self._save_smart_settings,
+        )
+        self.smart_check.grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(settings, text="xAI API key").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
+        self.key_entry = ttk.Entry(settings, textvariable=self.key_var, show="*")
+        self.key_entry.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+        self.key_entry.bind("<FocusIn>", self._clear_key_placeholder)
+        self.key_entry.bind("<KeyPress>", self._clear_key_placeholder)
+        self.key_entry.bind("<FocusOut>", self._store_typed_key)
+        ttk.Label(settings, text="Grok model").grid(row=2, column=0, sticky="w", padx=(0, 8), pady=(6, 0))
+        self.model_entry = ttk.Entry(settings, textvariable=self.model_var)
+        self.model_entry.grid(row=2, column=1, sticky="ew", pady=(6, 0))
+        self.model_entry.bind("<FocusOut>", lambda _event: self._save_smart_settings())
+        ttk.Label(settings, text="Leave empty to use xAI's default Grok model").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(2, 0)
+        )
+        ttk.Label(settings, text=NOTE, wraplength=700).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(6, 0)
+        )
+
         self.convert_button = ttk.Button(
             outer, text="Convert", style="Convert.TButton", command=self.convert
         )
-        self.convert_button.grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        self.convert_button.grid(row=5, column=0, columnspan=2, sticky="w", pady=(0, 8))
 
-        ttk.Label(outer, text="Log").grid(row=5, column=0, sticky="nw")
+        ttk.Label(outer, text="Log").grid(row=6, column=0, sticky="nw")
         log_frame = ttk.Frame(outer)
-        log_frame.grid(row=5, column=0, columnspan=2, sticky="nsew", pady=(22, 0))
+        log_frame.grid(row=6, column=0, columnspan=2, sticky="nsew", pady=(22, 0))
         log_frame.rowconfigure(0, weight=1)
         log_frame.columnconfigure(0, weight=1)
         self.log_box = tk.Text(log_frame, height=12, font=("Consolas", 10), wrap="word")
@@ -186,17 +217,50 @@ class App:
         self.settings["output_folder"] = output
         if self.last_open_dir:
             self.settings["open_folder"] = self.last_open_dir
-        save_settings(self.settings)
+        self._store_typed_key()
+        self._save_smart_settings()
+        options = {
+            "smart_names": bool(self.smart_var.get()),
+            "grok_model": self.model_var.get().strip(),
+        }
         self.running = True
         self._set_busy(True)
         event("app", "convert", {"files": [os.path.basename(path) for path in files], "count": len(files)}, "started", None)
-        worker = threading.Thread(target=self._run_convert, args=(files, output), daemon=True)
+        worker = threading.Thread(target=self._run_convert, args=(files, output, options), daemon=True)
         worker.start()
 
-    def _run_convert(self, files, output):
+    def _save_smart_settings(self):
+        self.settings["smart_names"] = bool(self.smart_var.get())
+        self.settings["grok_model"] = self.model_var.get().strip()
+        save_settings(self.settings)
+
+    def _clear_key_placeholder(self, _event=None):
+        if self.key_var.get() == KEY_PLACEHOLDER:
+            self.key_var.set("")
+
+    def _store_typed_key(self, _event=None):
+        typed = self.key_var.get()
+        if not typed or typed == KEY_PLACEHOLDER or KEY_PLACEHOLDER in typed:
+            if key_is_stored(self.settings):
+                self.key_var.set(KEY_PLACEHOLDER)
+            elif typed:
+                self.key_var.set("")
+            return
+        try:
+            stored = store_api_key(typed)
+        except Exception:
+            self.log("Could not store the xAI API key in Windows Credential Manager.")
+            return
+        if not stored:
+            return
+        self.settings["xai_key_present"] = True
+        save_settings(self.settings)
+        self.key_var.set(KEY_PLACEHOLDER)
+
+    def _run_convert(self, files, output, options=None):
         result = (0, 1)
         try:
-            result = convert_batch(files, output, self.log_later, self.proc_box)
+            result = convert_batch(files, output, self.log_later, self.proc_box, options)
         except Exception as exc:
             event("app", "convert", {"count": len(files)}, "failed", exc)
             self.log_later(f"Error: {exc}")
@@ -212,6 +276,9 @@ class App:
         self.clear_button.configure(state=state)
         self.browse_button.configure(state=state)
         self.folder_entry.configure(state=state)
+        self.smart_check.configure(state=state)
+        self.key_entry.configure(state=state)
+        self.model_entry.configure(state=state)
 
     def log_later(self, message):
         self.messages.put(("log", message))

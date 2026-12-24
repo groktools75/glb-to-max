@@ -17,10 +17,19 @@ def main():
     test_missing_file()
     test_duplicate_names()
     test_conversion()
+    test_smart_names_off_matches_sample()
+    test_smart_names_happy_path()
+    test_smart_names_invalid_and_duplicate()
+    test_smart_names_timeout()
+    test_smart_names_bad_json()
+    test_smart_names_no_key()
+    test_key_placeholder_not_saved()
     print("PASS")
 
 
 def test_window():
+    import tkinter as tk
+
     print("UI")
     folder = tempfile.mkdtemp(prefix="glb_ui_")
     one = os.path.join(folder, "one.glb")
@@ -42,6 +51,24 @@ def test_window():
         app._set_busy(False)
         assert str(app.convert_button.cget("state")) == "normal"
         assert app.drop_hwnd, f"drag and drop was not hooked: {app.drop_error}"
+        assert hasattr(app, "smart_check")
+        assert str(app.key_entry.cget("show")) == "*"
+        texts = []
+
+        def _collect(widget):
+            try:
+                texts.append(str(widget.cget("text")))
+            except tk.TclError:
+                pass
+            for child in widget.winfo_children():
+                _collect(child)
+
+        _collect(app.root)
+        assert any("Uses your own xAI API key" in text for text in texts)
+        assert any("Leave empty to use xAI's default Grok model" in text for text in texts)
+        convert_row = int(app.convert_button.grid_info()["row"])
+        settings_row = int(app.smart_check.master.grid_info()["row"])
+        assert settings_row < convert_row, (settings_row, convert_row)
         _post_drop(app.drop_hwnd, [two, other])
         _post_drop(app.listbox.winfo_id(), [one])
         app.poll()
@@ -797,6 +824,262 @@ class _Reader:
     def string(self):
         size = self.unpack("<I")[0]
         return self.raw(size).decode("utf-8")
+
+
+def test_smart_names_off_matches_sample():
+    print("Smart names off")
+    import hashlib
+
+    folder = tempfile.mkdtemp(prefix="glb_smart_off_")
+    source = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples", "sample.glb")
+    stored = os.path.join(os.path.dirname(source), "sample-output.zip")
+    lines = []
+    zip_path = convert_one_sample(source, folder, lines)
+    before = hashlib.sha256(open(stored, "rb").read()).hexdigest().upper()
+    after_members = _zip_member_hashes(zip_path)
+    stored_members = _zip_member_hashes(stored)
+    print("sha256 before", before)
+    print("member hashes after", after_members)
+    assert before.startswith("1AFAE8CEC4009085"), before
+    assert after_members == stored_members, (after_members, stored_members)
+    print("Smart names off ok")
+
+
+def test_smart_names_happy_path():
+    print("Smart names happy path")
+    source = _sample_glb()
+    folder = tempfile.mkdtemp(prefix="glb_smart_ok_")
+    sent = []
+
+    def fake_http(method, url, key, body):
+        sent.append({"method": method, "url": url, "body": body})
+        if method == "GET":
+            return 200, json_bytes({"data": [{"id": "grok-4.7"}, {"id": "grok-mini-fast"}]})
+        objects = [{"id": 0, "name": "CrateBody"}, {"id": 1, "name": "CrateLid"}, {"id": 2, "name": "CratePane"}]
+        materials = [{"id": 0, "name": "CratePaintSmart"}, {"id": 1, "name": "WindowGlassSmart"}]
+        return 200, _chat_bytes({"objects": objects, "materials": materials})
+
+    lines, zip_path = _convert_with_mock(source, folder, fake_http, key_present=True)
+    text = "\n".join(lines)
+    assert os.path.isfile(zip_path), text
+    assert "Smart names applied." in text, text
+    names = _scene_names(zip_path)
+    assert names["nodes"] == ["CrateBody", "CrateLid", "CratePane"], names
+    assert names["materials"] == ["CratePaintSmart", "WindowGlassSmart"], names
+    script = _zip_text(zip_path, "sample.ms")
+    assert "glb_original_name" in script
+    assert "SampleCrate" in script
+    assert sent[0]["method"] == "GET"
+    assert sent[1]["method"] == "POST"
+    payload = json_text(sent[1]["body"])
+    assert "positions" not in payload
+    assert "sample.glb" not in payload
+    assert "CratePaint_l.png" in payload or "crate_paint" in payload or "CratePaint" in payload
+    print("Smart names happy path ok", names)
+
+
+def test_smart_names_invalid_and_duplicate():
+    print("Smart names invalid and duplicate")
+    source = _sample_glb()
+    folder = tempfile.mkdtemp(prefix="glb_smart_badname_")
+
+    def fake_http(method, url, key, body):
+        if method == "GET":
+            return 200, json_bytes({"data": [{"id": "grok-mini-fast"}]})
+        objects = [
+            {"id": 0, "name": "Bad/Name\"Quote#;:()[]{}<>"},
+            {"id": 1, "name": "Same"},
+            {"id": 2, "name": "Same"},
+        ]
+        materials = [{"id": 0, "name": "Mat/A#1"}, {"id": 1, "name": "Mat/A#1"}]
+        return 200, _chat_bytes({"objects": objects, "materials": materials})
+
+    lines, zip_path = _convert_with_mock(source, folder, fake_http, key_present=True)
+    names = _scene_names(zip_path)
+    assert names["nodes"][0] == "BadNameQuote", names
+    assert names["nodes"][1] == "Same", names
+    assert names["nodes"][2] == "Same_2", names
+    assert names["materials"] == ["MatA1", "MatA1_2"], names
+    for name in names["nodes"] + names["materials"]:
+        assert "/" not in name and "\\" not in name and "\"" not in name
+        assert all(char not in name for char in "#;:()[]{}<>")
+        assert name.isascii() and len(name) <= 64
+    print("Smart names invalid and duplicate ok", names)
+
+
+def test_smart_names_timeout():
+    print("Smart names timeout")
+    import smart_names
+
+    def boom(method, url, key, body):
+        raise smart_names.SmartNameError("timeout")
+
+    _assert_fallback("timeout", boom)
+
+
+def test_smart_names_bad_json():
+    print("Smart names bad JSON")
+
+    def fake_http(method, url, key, body):
+        if method == "GET":
+            return 200, json_bytes({"data": [{"id": "grok-mini-fast"}]})
+        return 200, b"this is not json"
+
+    _assert_fallback("bad_json", fake_http)
+
+
+def test_smart_names_no_key():
+    print("Smart names no key")
+    source = _sample_glb()
+    folder = tempfile.mkdtemp(prefix="glb_smart_nokey_")
+    lines, zip_path = _convert_with_mock(source, folder, None, key_present=False)
+    text = "\n".join(lines)
+    assert os.path.isfile(zip_path), text
+    assert "Smart names were not used." in text, text
+    assert "no_key" in text, text
+    assert _zip_member_hashes(zip_path)["sample.bin"] == _zip_member_hashes(
+        os.path.join(os.path.dirname(source), "sample-output.zip")
+    )["sample.bin"]
+    print("Smart names no key ok")
+
+
+def _assert_fallback(error_type, fake_http):
+    source = _sample_glb()
+    folder = tempfile.mkdtemp(prefix="glb_smart_fail_")
+    lines, zip_path = _convert_with_mock(source, folder, fake_http, key_present=True)
+    text = "\n".join(lines)
+    assert os.path.isfile(zip_path), text
+    assert "Smart names were not used." in text, text
+    assert error_type in text, text
+    stored = os.path.join(os.path.dirname(source), "sample-output.zip")
+    assert _zip_member_hashes(zip_path)["sample.bin"] == _zip_member_hashes(stored)["sample.bin"]
+    assert _zip_member_hashes(zip_path)["sample.ms"] == _zip_member_hashes(stored)["sample.ms"]
+    print("Smart names", error_type, "ok")
+
+
+def _convert_with_mock(source, folder, fake_http, key_present):
+    import smart_names
+    from convert import convert_one
+
+    old_http = smart_names._http
+    old_key = smart_names.load_api_key
+    smart_names.load_api_key = (lambda: "test-key-not-real") if key_present else (lambda: "")
+    if fake_http is not None:
+        smart_names._http = fake_http
+    lines = []
+    try:
+        zip_path = convert_one(source, folder, "sample", lines.append, {"smart_names": True, "grok_model": ""})
+    finally:
+        smart_names._http = old_http
+        smart_names.load_api_key = old_key
+    return lines, zip_path
+
+
+def convert_one_sample(source, folder, lines):
+    from convert import convert_one
+
+    return convert_one(source, folder, "sample", lines.append)
+
+
+def _sample_glb():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples", "sample.glb")
+
+
+def _zip_member_hashes(zip_path):
+    import hashlib
+
+    hashes = {}
+    with zipfile.ZipFile(zip_path) as archive:
+        for name in archive.namelist():
+            hashes[name] = hashlib.sha256(archive.read(name)).hexdigest().upper()
+    return hashes
+
+
+def _scene_names(zip_path):
+    with zipfile.ZipFile(zip_path) as archive:
+        data = archive.read("sample.bin")
+    reader = _Reader(data)
+    assert reader.raw(8) == b"GLBMAX01"
+    version, node_count, mesh_count, material_count, clip_count, fps = reader.unpack("<6I")
+    materials = [_read_material(reader)["name"] for _ in range(material_count)]
+    for _ in range(mesh_count):
+        _read_mesh(reader)
+    nodes = [_read_node(reader)["name"] for _ in range(node_count)]
+    return {"nodes": nodes, "materials": materials}
+
+
+def _zip_text(zip_path, name):
+    with zipfile.ZipFile(zip_path) as archive:
+        return archive.read(name).decode("utf-8-sig")
+
+
+def test_key_placeholder_not_saved():
+    print("Key placeholder")
+    import app as app_module
+    import smart_names
+
+    saved = []
+    old_store = app_module.store_api_key
+    old_load = smart_names.load_api_key
+
+    def capture(value):
+        saved.append(value)
+        return True
+
+    def boom_load():
+        raise AssertionError("startup must not read the real key")
+
+    app_module.store_api_key = capture
+    smart_names.load_api_key = boom_load
+    settings_path = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "GLBtoMaxFBX", "settings.json")
+    previous = None
+    if os.path.isfile(settings_path):
+        with open(settings_path, "r", encoding="utf-8") as handle:
+            previous = handle.read()
+    app = App()
+    try:
+        app.settings["xai_key_present"] = True
+        app.key_var.set(smart_names.KEY_PLACEHOLDER)
+        app._clear_key_placeholder()
+        assert app.key_var.get() == "", app.key_var.get()
+        app.key_var.set(smart_names.KEY_PLACEHOLDER + "typed-key")
+        app._store_typed_key()
+        assert saved == [], saved
+        assert smart_names.KEY_PLACEHOLDER not in "".join(saved)
+        app.key_var.set(smart_names.KEY_PLACEHOLDER)
+        app._store_typed_key()
+        assert saved == [], saved
+        print("Key placeholder ok")
+    finally:
+        app_module.store_api_key = old_store
+        smart_names.load_api_key = old_load
+        app.on_close()
+        if previous is None:
+            if os.path.isfile(settings_path):
+                os.remove(settings_path)
+        else:
+            with open(settings_path, "w", encoding="utf-8") as handle:
+                handle.write(previous)
+
+
+def json_bytes(data):
+    import json
+
+    return json.dumps(data).encode("utf-8")
+
+
+def json_text(data):
+    import json
+
+    return json.dumps(data)
+
+
+def _chat_bytes(payload):
+    import json
+
+    return json.dumps({
+        "choices": [{"message": {"content": json.dumps(payload)}}]
+    }).encode("utf-8")
 
 
 if __name__ == "__main__":
