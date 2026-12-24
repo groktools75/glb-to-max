@@ -1,0 +1,84 @@
+# GLB to Max
+
+GLB to Max turns a glTF Binary file (`.glb`) into a 3ds Max 2023 scene. It writes a zip that holds a MaxScript, a scene file, and the images. You unzip that folder, open 3ds Max, and run the MaxScript. The objects are added to the scene that is already open. You do not need an importer plugin, and there is no FBX to import.
+
+## Who it is for
+
+This is for 3D artists who have a GLB and want it in 3ds Max 2023, with the meshes, materials, and animation clips in the open scene.
+
+## Requirements
+
+- Windows
+- 3ds Max 2023, with its glTF Material, to run the MaxScript
+- The Babylon 3ds Max exporter (Max2Babylon) if you want the animation groups to show up in Babylon's animation-group window
+
+To build from source you also need Python 3.12, including the tkinter that ships with it, and PyInstaller.
+
+## Install
+
+Download `GLB to Max.exe` from Releases and run it. No installer is required.
+
+## Build from source
+
+1. Install Python 3.12 and `pip install pyinstaller`.
+2. From the project folder, package the window:
+
+```
+pyinstaller --noconfirm --windowed --onefile --name "GLB to Max" --distpath dist --workpath build --specpath build src\app.py
+```
+
+3. The exe is written to `dist\GLB to Max.exe`.
+
+From `src`, `python test_conversion.py` should print `PASS`.
+
+## Usage
+
+1. Drop GLB files on the window, or click **Add GLB**.
+2. Choose an output folder, then click **Convert**.
+3. Unzip the result, open 3ds Max 2023, and run the MaxScript.
+
+A Finished window stays up until you click OK.
+
+## What's supported
+
+- Meshes and named objects, including parent and child links
+- PBR / glTF materials, including image maps
+- Glass (blend) materials
+- Animation clips, laid one after another on one 30 fps timeline
+- Babylon animation groups, if Max2Babylon is installed
+
+## Known limits
+
+- Shader extensions that Max cannot store are named in the log and skipped
+- The compact material editor holds 24 materials
+
+## How it maps to Max
+
+These rules were checked in 3ds Max 2023. They are part of the product.
+
+- glTF Y-up becomes Max Z-up as `(x, -z, y)`. Scale is `(sx, sz, sy)`.
+- Scale is not baked into the vertices. Winding is not reversed. Values are not multiplied by 100.
+- Metres become the scene's system units when the script runs.
+- The rest rotation given to Max as a matrix uses the opposite quaternion. Keyed rotation on a positive scale uses TCB and the original quaternion, then the position. Negative scale stays on the matrix. A constant scale is not keyed. A negative scale is not set with TCB.
+- Two objects may share a name. A Babylon `" (2)"` suffix is stripped only when the plain name also exists.
+- Glass blend alpha 0.1 becomes Max transparency 0.9. Mask stays solid. Opaque is transparency 0.
+- Shader extensions Max can store are written. Others are named in the log and left off.
+- Clips sit one after another on one 30 fps timeline.
+- Unique materials go into the compact material editor, 24 slots at most.
+- Babylon animation groups: set the frame range and the node handles, then rename.
+
+## Screenshots
+
+![GLB to Max window](docs/screenshots/window.png)
+
+![Finished window](docs/screenshots/finished.png)
+
+![Scene in 3ds Max after the MaxScript](docs/screenshots/max-scene.png)
+
+## Built with
+
+Built in Cursor, mainly with xAI's Grok models.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "command": "python .cursor/hooks/pre_tool_secret_guard.py",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "python .cursor/hooks/after_edit_secret_scan.py",
+        "timeout": 10
+      },
+      {
+        "command": "python .cursor/hooks/after_edit_ruff.py",
+        "timeout": 20
+      }
+    ]
+  }
+}

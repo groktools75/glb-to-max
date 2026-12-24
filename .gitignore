@@ -1,0 +1,10 @@
+build/
+dist/
+__pycache__/
+.ruff_cache/
+*.spec
+*.exe
+*.zip
+settings.json
+.env
+GLB to Max - build spec.txt
