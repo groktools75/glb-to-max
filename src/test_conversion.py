@@ -850,7 +850,7 @@ def test_smart_names_off_matches_sample():
     stored_members = _zip_member_hashes(stored)
     print("sha256 before", before)
     print("member hashes after", after_members)
-    assert before.startswith("E3911D182750EDFB"), before
+    assert before.startswith("33851C78CC41809C"), before
     assert after_members == stored_members, (after_members, stored_members)
     print("Smart names off ok")
 
@@ -1197,7 +1197,7 @@ def test_no_channel_maps_stay_byte_identical():
     after = _zip_member_hashes(zip_path)
     stored_members = _zip_member_hashes(stored)
     assert after["sample.bin"] == "F7E4ECF8105CB2698E75DA222A2C3BBD2F747A961E497F698EEA2376AFBDE961"
-    assert after["sample.ms"] == "A2BB5767049C713C9B6D837F62DA330D5D437AA11FCB8BB26AB3B3A7F41ADCDA"
+    assert after["sample.ms"] == "6E88DB38D45DC268F973148734120534D6147BFB8DCE30107A8754CFE1EF53DC"
     assert after["CratePaint_l.png"] == "89F5222343C6B55BABE705636FF5CAF285FA8EC599AC828812909EBC234FBBBD"
     assert after["WindowGlass_l.png"] == "7D91BC06644F1595912FD1CF219C446DFD89BF363FBEAFC102ADEC984B3B8376"
     assert after["sample.bin"] == stored_members["sample.bin"]

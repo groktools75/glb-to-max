@@ -2,7 +2,7 @@
 
 SCRIPT = r"""-- Builds this GLB in the current 3ds Max scene.
 -- Unzip the folder first, so the pictures sit next to this script.
--- In 3ds Max 2023 choose Scripting > Run Script and pick this file.
+-- In 3ds Max 2023 and later choose Scripting > Run Script and pick this file.
 -- Do not import an FBX. There isn't one.
 -- Frame 0 is the start of the first clip. Later clips follow on the same timeline.
 

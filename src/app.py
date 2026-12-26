@@ -40,7 +40,7 @@ class App:
         self._build()
         self._enable_drop()
         self.log("Add GLB files, choose an output folder, then click Convert.")
-        self.log("The zip has a MaxScript. Run that in 3ds Max 2023. There is no FBX to import.")
+        self.log("The zip has a MaxScript. Run that in 3ds Max 2023 and later. There is no FBX to import.")
         self.root.after(100, self.poll)
 
     def _build(self):

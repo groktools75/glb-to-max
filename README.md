@@ -81,11 +81,20 @@ These rules were checked in 3ds Max 2023 and later. They are part of the product
 
 ## Screenshots
 
-![GLB to Max window](docs/screenshots/window.png)
+![GLB to Max window](docs/screenshots/window.jpg)
 
-![Finished window](docs/screenshots/finished.png)
+![Finished window after converting the Fox](docs/screenshots/finished.jpg)
 
-![Scene in 3ds Max after the MaxScript](docs/screenshots/max-scene.png)
+![The Fox in 3ds Max with its Skin modifier and Babylon animation groups](docs/screenshots/max-scene.jpg)
+
+![The Damaged Helmet in 3ds Max with its glTF Material, packed maps split into greyscale Bitmaps](docs/screenshots/materials.jpg)
+
+Sample models from the [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets):
+
+- [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox): model CC0 (Public); rigging and animation (c) 2014 tomkranis, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); glTF conversion (c) 2017 @AsoboStudio and @scurest, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- [Damaged Helmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet): rebuild and glTF conversion (c) 2018 ctxwing, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); earlier version (c) 2016 theblueturtle_, [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+
+The sample models are not part of this repo and are not covered by its MIT licence.
 
 ## Built with
 
