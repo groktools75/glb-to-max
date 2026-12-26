@@ -24,6 +24,10 @@ def main():
     test_smart_names_bad_json()
     test_smart_names_no_key()
     test_key_placeholder_not_saved()
+    test_shared_orm_channel_maps()
+    test_separate_mr_and_ao_channel_maps()
+    test_no_channel_maps_stay_byte_identical()
+    test_channel_slot_uses_bitmap_when_grey_file_exists()
     print("PASS")
 
 
@@ -840,7 +844,7 @@ def test_smart_names_off_matches_sample():
     stored_members = _zip_member_hashes(stored)
     print("sha256 before", before)
     print("member hashes after", after_members)
-    assert before.startswith("1AFAE8CEC4009085"), before
+    assert before.startswith("E56C9AAB315C127F"), before
     assert after_members == stored_members, (after_members, stored_members)
     print("Smart names off ok")
 
@@ -1060,6 +1064,224 @@ def test_key_placeholder_not_saved():
         else:
             with open(settings_path, "w", encoding="utf-8") as handle:
                 handle.write(previous)
+
+
+def test_shared_orm_channel_maps():
+    print("Shared ORM channel maps")
+    folder = tempfile.mkdtemp(prefix="glb_orm_")
+    source = os.path.join(folder, "src")
+    os.makedirs(source)
+    orm = _rgba_png(8, 8, 11, 22, 33, 44)
+    base = _solid_png(8, 8, 200, 10, 10, 255)
+    normal = _solid_png(8, 8, 128, 128, 255, 255)
+    emissive = _solid_png(8, 8, 5, 6, 7, 255)
+    glb_path = os.path.join(source, "shared_orm.glb")
+    _write_channel_glb(
+        glb_path,
+        "SharedOrm",
+        base=base,
+        orm=orm,
+        normal=normal,
+        emissive=emissive,
+        shared_orm=True,
+    )
+    from convert import convert_one
+
+    lines = []
+    zip_path = convert_one(glb_path, folder, "shared_orm", lines.append)
+    with zipfile.ZipFile(zip_path) as archive:
+        names = archive.namelist()
+        script = archive.read("shared_orm.ms").decode("utf-8-sig")
+        originals = {
+            "SharedOrm_l.png": base,
+            "SharedOrm_normal.png": normal,
+            "SharedOrm_emissive.png": emissive,
+            "SharedOrm_metallicroughness.png": orm,
+            "SharedOrm_occlusion.png": orm,
+        }
+        for name, blob in originals.items():
+            assert name in names, names
+            assert archive.read(name) == blob, name
+        grey = {
+            "SharedOrm_occlusion_R.png": (orm, 0),
+            "SharedOrm_metallicroughness_G.png": (orm, 1),
+            "SharedOrm_metallicroughness_B.png": (orm, 2),
+        }
+        for name, (blob, channel) in grey.items():
+            assert names.count(name) == 1, names
+            _assert_grey_equals_channel(archive.read(name), blob, channel)
+        extra_grey = [
+            name for name in names
+            if name.endswith(("_R.png", "_G.png", "_B.png", "_A.png"))
+        ]
+        assert sorted(extra_grey) == sorted(grey), extra_grey
+        _assert_script_channel_bitmaps(script)
+        scene = archive.read("shared_orm.bin")
+    reader = _Reader(scene)
+    assert reader.raw(8) == b"GLBMAX01"
+    version = reader.unpack("<I")[0]
+    assert version == 1
+    print("Shared ORM channel maps ok", zip_path)
+
+
+def test_separate_mr_and_ao_channel_maps():
+    print("Separate MR and AO channel maps")
+    folder = tempfile.mkdtemp(prefix="glb_sep_")
+    source = os.path.join(folder, "src")
+    os.makedirs(source)
+    mr = _rgba_png(8, 8, 9, 50, 60, 255)
+    ao = _rgba_png(8, 8, 70, 2, 3, 255)
+    base = _solid_png(8, 8, 210, 20, 20, 255)
+    normal = _solid_png(8, 8, 128, 128, 255, 255)
+    emissive = _solid_png(8, 8, 8, 9, 10, 255)
+    glb_path = os.path.join(source, "separate_maps.glb")
+    _write_channel_glb(
+        glb_path,
+        "SeparateMaps",
+        base=base,
+        mr=mr,
+        ao=ao,
+        normal=normal,
+        emissive=emissive,
+        shared_orm=False,
+    )
+    from convert import convert_one
+
+    lines = []
+    zip_path = convert_one(glb_path, folder, "separate_maps", lines.append)
+    with zipfile.ZipFile(zip_path) as archive:
+        names = archive.namelist()
+        script = archive.read("separate_maps.ms").decode("utf-8-sig")
+        originals = {
+            "SeparateMaps_l.png": base,
+            "SeparateMaps_normal.png": normal,
+            "SeparateMaps_emissive.png": emissive,
+            "SeparateMaps_metallicroughness.png": mr,
+            "SeparateMaps_occlusion.png": ao,
+        }
+        for name, blob in originals.items():
+            assert name in names, names
+            assert archive.read(name) == blob, name
+        grey = {
+            "SeparateMaps_occlusion_R.png": (ao, 0),
+            "SeparateMaps_metallicroughness_G.png": (mr, 1),
+            "SeparateMaps_metallicroughness_B.png": (mr, 2),
+        }
+        for name, (blob, channel) in grey.items():
+            assert names.count(name) == 1, names
+            _assert_grey_equals_channel(archive.read(name), blob, channel)
+        extra_grey = [
+            name for name in names
+            if name.endswith(("_R.png", "_G.png", "_B.png", "_A.png"))
+        ]
+        assert sorted(extra_grey) == sorted(grey), extra_grey
+        _assert_script_channel_bitmaps(script)
+    print("Separate MR and AO channel maps ok", zip_path)
+
+
+def test_no_channel_maps_stay_byte_identical():
+    print("No channel maps")
+    import hashlib
+
+    folder = tempfile.mkdtemp(prefix="glb_nochan_")
+    source = _sample_glb()
+    stored = os.path.join(os.path.dirname(source), "sample-output.zip")
+    lines = []
+    zip_path = convert_one_sample(source, folder, lines)
+    after = _zip_member_hashes(zip_path)
+    stored_members = _zip_member_hashes(stored)
+    assert after["sample.bin"] == "9602A150227E8972069F5E0C72BAC4B945C93CCA0598797ECF3BF268B9258AF7"
+    assert after["CratePaint_l.png"] == "89F5222343C6B55BABE705636FF5CAF285FA8EC599AC828812909EBC234FBBBD"
+    assert after["WindowGlass_l.png"] == "7D91BC06644F1595912FD1CF219C446DFD89BF363FBEAFC102ADEC984B3B8376"
+    assert after["sample.bin"] == stored_members["sample.bin"]
+    assert after["CratePaint_l.png"] == stored_members["CratePaint_l.png"]
+    assert after["WindowGlass_l.png"] == stored_members["WindowGlass_l.png"]
+    assert set(after) == {"sample.bin", "sample.ms", "CratePaint_l.png", "WindowGlass_l.png"}, sorted(after)
+    assert not any(name.endswith(("_R.png", "_G.png", "_B.png", "_A.png")) for name in after)
+    with zipfile.ZipFile(zip_path) as archive:
+        script = archive.read("sample.ms").decode("utf-8-sig")
+    _assert_script_channel_bitmaps(script)
+    digest = hashlib.sha256(open(zip_path, "rb").read()).hexdigest().upper()
+    print("No channel maps ok", digest)
+
+
+def test_channel_slot_uses_bitmap_when_grey_file_exists():
+    print("Channel slot Bitmap guard")
+    from maxscript_write import SCRIPT
+
+    start = SCRIPT.find("fn glbChannel fileName channel linear")
+    end = SCRIPT.find("fn glbNewMaterial")
+    body = SCRIPT[start:end]
+    assert start >= 0 and end > start
+    assert "doesFileExist" in body, body
+    assert "glbBitmap greyName linear" in body or "glbBitmap" in body, body
+    grey_at = body.find("doesFileExist")
+    correction_at = body.find("Color_Correction")
+    assert grey_at >= 0 and correction_at > grey_at, body
+    assert "return" in body[grey_at:correction_at], body
+    print("Channel slot Bitmap guard ok")
+
+
+def _write_channel_glb(path, material_name, base, normal, emissive, shared_orm, orm=None, mr=None, ao=None):
+    builder = _GlbBuilder()
+    base_i = builder.add_image(base, "image/png", "base")
+    normal_i = builder.add_image(normal, "image/png", "normal")
+    emissive_i = builder.add_image(emissive, "image/png", "emissive")
+    textures = {"base": base_i, "normal": normal_i}
+    if shared_orm:
+        orm_i = builder.add_image(orm, "image/png", "orm")
+        textures["mr"] = orm_i
+        textures["occlusion"] = orm_i
+    else:
+        textures["mr"] = builder.add_image(mr, "image/png", "mr")
+        textures["occlusion"] = builder.add_image(ao, "image/png", "ao")
+    material = builder.add_material(
+        material_name,
+        [1.0, 1.0, 1.0, 1.0],
+        1.0,
+        1.0,
+        "OPAQUE",
+        textures=textures,
+    )
+    builder.materials[material]["emissiveTexture"] = {"index": emissive_i}
+    mesh = builder.add_mesh(((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)), material)
+    node = builder.add_node(material_name, mesh=mesh)
+    with open(path, "wb") as handle:
+        handle.write(builder.pack([node]))
+
+
+def _rgba_png(width, height, red, green, blue, alpha):
+    return _solid_png(width, height, red, green, blue, alpha)
+
+
+def _assert_grey_equals_channel(grey_png, source_bytes, channel):
+    from PIL import Image
+    import io
+
+    source = Image.open(io.BytesIO(source_bytes))
+    source.load()
+    rgba = source.convert("RGBA")
+    band = rgba.split()[channel]
+    grey = Image.open(io.BytesIO(grey_png))
+    grey.load()
+    assert grey.mode == "L", grey.mode
+    assert grey.size == band.size, (grey.size, band.size)
+    assert grey.tobytes() == band.tobytes()
+
+
+def _assert_script_channel_bitmaps(script):
+    start = script.find("fn glbChannel fileName channel linear")
+    end = script.find("fn glbNewMaterial")
+    body = script[start:end]
+    assert "doesFileExist" in body, body
+    assert "Color_Correction" in body, body
+    assert body.find("doesFileExist") < body.find("Color_Correction")
+    for call in (
+        "glbChannel mrMap 1 true",
+        "glbChannel mrMap 2 true",
+        "glbChannel occMap 0 true",
+    ):
+        assert call in script, call
 
 
 def json_bytes(data):

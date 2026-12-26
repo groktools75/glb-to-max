@@ -2,11 +2,14 @@
 
 import base64
 import hashlib
+import io
 import json
 import os
 import struct
 from dataclasses import dataclass, field
 from urllib.parse import unquote
+
+from PIL import Image, UnidentifiedImageError
 
 
 class GlbError(Exception):
@@ -98,6 +101,8 @@ class GlbModel:
     warnings: list = field(default_factory=list)
     # First filename for each unique image, so Blender embeds that name.
     image_links: list = field(default_factory=list)
+    channel_textures: list = field(default_factory=list)
+    material_channel_files: dict = field(default_factory=dict)
 
 
 def read_glb(path):
@@ -136,7 +141,90 @@ def read_glb(path):
         _add_texture(model, blob, filename, used)
         model.warnings.append(f"Image {index} is not used by a material. It was still extracted as {filename}.")
 
+    _split_channel_maps(model)
     return model
+
+
+_CHANNEL_LETTER = "RGBA"
+
+
+def channel_png_name(filename, channel):
+    stem, _ext = os.path.splitext(filename)
+    return stem + "_" + _CHANNEL_LETTER[channel] + ".png"
+
+
+def channel_jobs_for_material(material):
+    """(filename, channel) pairs that MaxScript glbChannel would read."""
+    jobs = []
+    maps = material.maps
+    shader = material.shader
+    if maps.get("metallicroughness"):
+        jobs.append((maps["metallicroughness"], 1))
+        jobs.append((maps["metallicroughness"], 2))
+    if maps.get("occlusion"):
+        jobs.append((maps["occlusion"], 0))
+    if material.alpha_mode == "MASK" and material.has_base_alpha and maps.get("l"):
+        jobs.append((maps["l"], 3))
+    if shader.clearcoat_on:
+        if maps.get("clearcoat"):
+            jobs.append((maps["clearcoat"], 0))
+        if maps.get("clearcoatroughness"):
+            jobs.append((maps["clearcoatroughness"], 1))
+    if shader.sheen_on and maps.get("sheenroughness"):
+        jobs.append((maps["sheenroughness"], 3))
+    if shader.specular_on and maps.get("specular"):
+        jobs.append((maps["specular"], 3))
+    if shader.transmission_on and maps.get("transmission"):
+        jobs.append((maps["transmission"], 0))
+    if shader.volume_on and maps.get("thickness"):
+        jobs.append((maps["thickness"], 1))
+    return jobs
+
+
+def grey_png_from_channel(data, channel):
+    image = Image.open(io.BytesIO(data))
+    image.load()
+    band = image.convert("RGBA").split()[channel]
+    out = io.BytesIO()
+    band.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _split_channel_maps(model):
+    by_name = {item.filename: item for item in model.textures}
+    written = {}
+    failed = set()
+    for material in model.materials:
+        names = []
+        seen = set()
+        for filename, channel in channel_jobs_for_material(material):
+            key = (filename, channel)
+            grey_name = channel_png_name(filename, channel)
+            if key in written:
+                if grey_name not in seen:
+                    names.append(grey_name)
+                    seen.add(grey_name)
+                continue
+            if filename in failed:
+                continue
+            source = by_name.get(filename)
+            if source is None:
+                continue
+            try:
+                png = grey_png_from_channel(source.data, channel)
+            except (OSError, ValueError, SyntaxError, UnidentifiedImageError):
+                failed.add(filename)
+                note = f"{filename} could not be decoded, so its packed channels stay on the original map."
+                if note not in model.warnings:
+                    model.warnings.append(note)
+                continue
+            digest = hashlib.sha256(png).hexdigest()
+            texture = TextureFile(filename=grey_name, data=png, sha256=digest)
+            written[key] = texture
+            model.channel_textures.append(texture)
+            names.append(grey_name)
+            seen.add(grey_name)
+        model.material_channel_files[material.name] = names
 
 
 def transparency_for(alpha_mode, alpha):

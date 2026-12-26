@@ -82,10 +82,19 @@ def convert_one(glb_path, output_dir, stem, log, options=None):
         log("  Maps: " + ", ".join(item.filename for item in model.textures))
     else:
         log("  No images were embedded in this GLB.")
+    for material in model.materials:
+        channel_files = model.material_channel_files.get(material.name) or []
+        event(
+            "convert",
+            "channel_maps",
+            {"material": material.name},
+            {"files": list(channel_files)},
+            None,
+        )
 
     work = tempfile_dir()
     try:
-        for texture in model.textures:
+        for texture in list(model.textures) + list(model.channel_textures):
             with open(os.path.join(work, texture.filename), "wb") as handle:
                 handle.write(texture.data)
         bin_name = stem + ".bin"
@@ -115,14 +124,19 @@ def convert_one(glb_path, output_dir, stem, log, options=None):
         event("convert", "write_maxscript", {"script": ms_name}, "wrote", None)
         zip_path = os.path.join(output_dir, stem + "_max.zip")
         try:
-            _zip_outputs(zip_path, work, ((bin_path, bin_name), (ms_path, ms_name)), model.textures)
+            _zip_outputs(
+                zip_path,
+                work,
+                ((bin_path, bin_name), (ms_path, ms_name)),
+                list(model.textures) + list(model.channel_textures),
+            )
         except Exception as exc:
             event("convert", "zip", {"zip": os.path.basename(zip_path)}, "failed", exc)
             raise
         event(
             "convert",
             "zip",
-            {"zip": os.path.basename(zip_path), "maps": len(model.textures)},
+            {"zip": os.path.basename(zip_path), "maps": len(model.textures) + len(model.channel_textures)},
             "wrote",
             None,
         )

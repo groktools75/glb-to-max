@@ -88,6 +88,13 @@ fn glbBitmap fileName linear =
 
 fn glbChannel fileName channel linear =
 (
+	local letter = "R"
+	if channel == 1 do letter = "G"
+	if channel == 2 do letter = "B"
+	if channel == 3 do letter = "A"
+	local greyName = (getFilenameFile fileName) + "_" + letter + ".png"
+	local greyPath = (glbFolder()) + greyName
+	if doesFileExist greyPath do return glbBitmap greyName linear
 	local cc = Color_Correction()
 	cc.map = glbBitmap fileName linear
 	cc.rewireR = channel

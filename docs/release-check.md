@@ -2,7 +2,7 @@
 
 Report only. This is not a legal opinion.
 
-Checked against the Windows one-file build of GLB to Max (Python 3.12.10, PyInstaller 6.22.3). The archive listing was read with `pyi-archive_viewer`.
+Checked against the Windows one-file build of GLB to Max (Python 3.12.10, PyInstaller 6.22.3, Pillow 12.3.0). The archive listing was read with `pyi-archive_viewer`.
 
 ## Third-party pieces bundled in the exe
 
@@ -17,6 +17,7 @@ Checked against the Windows one-file build of GLB to Max (Python 3.12.10, PyInst
 | Microsoft Visual C++ runtime (`VCRUNTIME140.dll`) | Runtime used by the Python Windows build | Microsoft redistributable terms |
 | keyring 25.7.0 and its Windows backend (`keyring`, `keyring.backends.Windows`, `win32ctypes`) | Stores the optional xAI API key in Windows Credential Manager | MIT (keyring). pywin32-ctypes is BSD-3-Clause |
 | jaraco.classes, jaraco.context, jaraco.functools, more-itertools | Pulled in by keyring | MIT |
+| Pillow 12.3.0 (`PIL`, `PIL.Image`, `PIL\_imaging.cp312-win_amd64.pyd`, `PIL\_imagingcms.cp312-win_amd64.pyd`, `PIL\_imagingmath.cp312-win_amd64.pyd`, `PIL\_imagingtk.cp312-win_amd64.pyd`, `PIL\_webp.cp312-win_amd64.pyd`, `PIL\_avif.cp312-win_amd64.pyd`) | Decodes packed maps and writes the greyscale channel PNGs | MIT-CMU. The Windows wheel also carries libjpeg-turbo (IJG / BSD-3-Clause), zlib, libwebp (BSD-3-Clause), OpenJPEG (BSD-2-Clause), libtiff, Little CMS 2 (MIT), and libavif (BSD-2-Clause) inside those extension modules |
 
 Build-only tools that are **not** copied into the exe as importable app code: PyInstaller itself (beyond the bootloader and hooks above), ruff, and the test script.
 
