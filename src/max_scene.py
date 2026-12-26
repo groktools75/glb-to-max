@@ -9,11 +9,12 @@ FBX import cannot, which is why the doors were spinning.
 import math
 import re
 import struct
+import time
 
 from gltf_read import GlbError, _parse_glb, _read_file
 
 MAGIC = b"GLBMAX01"
-VERSION = 1
+VERSION = 2
 FPS = 30
 
 _COMPONENTS = {
@@ -24,19 +25,20 @@ _COMPONENTS = {
     5125: (4, "I"),
     5126: (4, "f"),
 }
-_WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+_WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
 
 def write_scene(glb_path, bin_path, materials, object_names=None):
     """Write scene.bin next to the MaxScript. Returns clip ranges and warnings."""
     gltf, blob = _parse_glb(_read_file(glb_path))
     warnings = []
-    if gltf.get("skins"):
-        warnings.append("This GLB has a skin. Bones are not built.")
     order, parents = _ordered_nodes(gltf)
     index_of = {gltf_index: written for written, gltf_index in enumerate(order)}
     meshes = _meshes(gltf, blob, warnings)
     clips = _clips(gltf, blob, index_of, warnings)
+    skin_started = time.perf_counter()
+    skins, skin_info = _skins(gltf, blob, index_of, warnings)
+    skin_info["time"] = time.perf_counter() - skin_started
 
     with open(bin_path, "wb") as handle:
         handle.write(MAGIC)
@@ -66,7 +68,14 @@ def write_scene(glb_path, bin_path, materials, object_names=None):
             _write_node(handle, node, parent_written, written_name)
         for clip in clips:
             _write_clip(handle, clip)
-    return {"clips": clips, "warnings": warnings, "nodes": len(order)}
+        if skins:
+            _write_skins(handle, skins)
+    return {
+        "clips": clips,
+        "warnings": warnings,
+        "nodes": len(order),
+        "skins": skin_info,
+    }
 
 
 def gltf_to_max_vec(x, y, z):
@@ -271,6 +280,221 @@ def _meshes(gltf, blob, warnings):
     if morphs:
         warnings.append("Shape keys were not built.")
     return built
+
+
+def _skins(gltf, blob, index_of, warnings):
+    built = []
+    joint_total = 0
+    skinned_verts = 0
+    max_influences = 0
+    skins_json = gltf.get("skins") or []
+    nodes = gltf.get("nodes") or []
+    mesh_rows = _mesh_skin_rows(gltf, blob, warnings)
+    nodes_for_skin = {index: [] for index in range(len(skins_json))}
+    for gltf_index, node in enumerate(nodes):
+        skin_index = node.get("skin")
+        if not isinstance(skin_index, int) or skin_index not in nodes_for_skin:
+            continue
+        if gltf_index not in index_of:
+            continue
+        mesh_index = node.get("mesh")
+        if not isinstance(mesh_index, int):
+            note = "A skinned node has no mesh. Skin weights were not written for it."
+            if note not in warnings:
+                warnings.append(note)
+            continue
+        nodes_for_skin[skin_index].append((gltf_index, mesh_index))
+    for skin_index, skin in enumerate(skins_json):
+        joints = []
+        for joint_slot, joint_node in enumerate(skin.get("joints") or []):
+            if joint_node not in index_of:
+                note = "A skin joint is not in the scene. That joint was skipped."
+                if note not in warnings:
+                    warnings.append(note)
+                continue
+            joints.append({
+                "node": index_of[joint_node],
+                "bind": _bind_matrix(gltf, blob, skin, joint_slot),
+            })
+        joint_total += len(joints)
+        meshes = []
+        for gltf_index, mesh_index in nodes_for_skin.get(skin_index, []):
+            rows = mesh_rows[mesh_index] if 0 <= mesh_index < len(mesh_rows) else []
+            packed = []
+            for row in rows:
+                influences = _limit_influences(row, warnings)
+                max_influences = max(max_influences, len(influences))
+                packed.append(influences)
+            skinned_verts += len(packed)
+            meshes.append({
+                "node": index_of[gltf_index],
+                "mesh": mesh_index,
+                "weights": packed,
+            })
+        built.append({"joints": joints, "meshes": meshes})
+    info = {
+        "skins": len(built),
+        "joints": joint_total,
+        "skinned_vertices": skinned_verts,
+        "max_influences": max_influences,
+    }
+    return built, info
+
+
+def _mesh_skin_rows(gltf, blob, warnings):
+    rows_for_mesh = []
+    for mesh in gltf.get("meshes") or []:
+        rows = []
+        for primitive in mesh.get("primitives") or []:
+            if primitive.get("mode", 4) not in (4, None):
+                continue
+            attrs = primitive.get("attributes") or {}
+            if "POSITION" not in attrs:
+                continue
+            count = len(_accessor(gltf, blob, attrs["POSITION"]))
+            rows.extend(_primitive_influences(gltf, blob, attrs, count, warnings))
+        rows_for_mesh.append(rows)
+    return rows_for_mesh
+
+
+def _primitive_influences(gltf, blob, attrs, count, warnings):
+    sets = []
+    for slot in range(0, 8):
+        joint_key = "JOINTS_" + str(slot)
+        weight_key = "WEIGHTS_" + str(slot)
+        if joint_key not in attrs and weight_key not in attrs:
+            break
+        if joint_key not in attrs or weight_key not in attrs:
+            note = "A skinned mesh is missing a joints or weights set. That set was skipped."
+            if note not in warnings:
+                warnings.append(note)
+            break
+        joints = _accessor(gltf, blob, attrs[joint_key])
+        weights = _accessor(gltf, blob, attrs[weight_key])
+        if len(joints) != count or len(weights) != count:
+            note = "A skinned mesh has joints or weights that do not match its vertices."
+            if note not in warnings:
+                warnings.append(note)
+            return [[] for _ in range(count)]
+        sets.append((joints, weights))
+    extra = "JOINTS_2" in attrs or "WEIGHTS_2" in attrs
+    if extra:
+        note = "A skinned mesh has more than 8 influences. Extra influences were left off."
+        if note not in warnings:
+            warnings.append(note)
+    rows = []
+    for index in range(count):
+        influences = []
+        for joints, weights in sets:
+            for joint, weight in zip(joints[index], weights[index]):
+                if float(weight) > 0.0:
+                    influences.append((int(joint), float(weight)))
+        total = sum(weight for _joint, weight in influences)
+        if total > 0.0:
+            influences = [(joint, weight / total) for joint, weight in influences]
+        elif sets:
+            influences = [(0, 1.0)]
+        rows.append(influences)
+    return rows
+
+
+def _limit_influences(row, warnings):
+    if len(row) <= 8:
+        return row
+    note = "A skinned vertex has more than 8 influences. Extra influences were left off."
+    if note not in warnings:
+        warnings.append(note)
+    kept = sorted(row, key=lambda item: item[1], reverse=True)[:8]
+    total = sum(weight for _joint, weight in kept) or 1.0
+    return [(joint, weight / total) for joint, weight in kept]
+
+
+def _bind_matrix(gltf, blob, skin, joint_slot):
+    ibm_index = skin.get("inverseBindMatrices")
+    matrix = _identity4()
+    if isinstance(ibm_index, int):
+        rows = _accessor(gltf, blob, ibm_index)
+        if joint_slot < len(rows):
+            matrix = _invert4(_mat4_from_flat(rows[joint_slot]))
+    return _flat_from_mat4(_gltf_mat4_to_max(matrix))
+
+
+def _identity4():
+    return [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+
+def _mat4_from_flat(values):
+    flat = [float(item) for item in values]
+    while len(flat) < 16:
+        flat.append(0.0)
+    return [[flat[c * 4 + r] for c in range(4)] for r in range(4)]
+
+
+def _flat_from_mat4(matrix):
+    return tuple(matrix[r][c] for c in range(4) for r in range(4))
+
+
+def _gltf_mat4_to_max(matrix):
+    change = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    inverse = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+    return _mul4(change, _mul4(matrix, inverse))
+
+
+def _mul4(a, b):
+    out = [[0.0] * 4 for _ in range(4)]
+    for i in range(4):
+        for j in range(4):
+            out[i][j] = sum(a[i][k] * b[k][j] for k in range(4))
+    return out
+
+
+def _invert4(matrix):
+    work = [row[:] + _identity4()[i] for i, row in enumerate(matrix)]
+    for i in range(4):
+        pivot = max(range(i, 4), key=lambda r: abs(work[r][i]))
+        work[i], work[pivot] = work[pivot], work[i]
+        denom = work[i][i]
+        if abs(denom) < 1e-12:
+            return _identity4()
+        work[i] = [value / denom for value in work[i]]
+        for r in range(4):
+            if r == i:
+                continue
+            factor = work[r][i]
+            work[r] = [work[r][c] - factor * work[i][c] for c in range(8)]
+    return [row[4:] for row in work]
+
+
+def _write_skins(handle, skins):
+    handle.write(struct.pack("<I", len(skins)))
+    for skin in skins:
+        handle.write(struct.pack("<I", len(skin["joints"])))
+        for joint in skin["joints"]:
+            handle.write(struct.pack("<i", int(joint["node"])))
+            handle.write(struct.pack("<16f", *joint["bind"]))
+        handle.write(struct.pack("<I", len(skin["meshes"])))
+        for mesh in skin["meshes"]:
+            weights = mesh["weights"]
+            handle.write(struct.pack("<iiI", int(mesh["node"]), int(mesh["mesh"]), len(weights)))
+            for row in weights:
+                handle.write(struct.pack("<B", len(row)))
+                for joint, weight in row:
+                    handle.write(struct.pack("<Hf", int(joint), float(weight)))
 
 
 def _write_mesh(handle, mesh):

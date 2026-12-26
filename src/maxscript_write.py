@@ -9,6 +9,10 @@ SCRIPT = r"""-- Builds this GLB in the current 3ds Max scene.
 struct GlbMeshDef (positions, normals, uvs, faces, matIndex, faceMats)
 struct GlbPose (pos, rot, scl)
 struct GlbChan (nodeIndex, path, stepFlag, frames, xs, ys, zs, ww)
+struct GlbSkinJoint (nodeIndex, bind)
+struct GlbSkinMesh (nodeIndex, meshIndex, weights)
+struct GlbSkin (joints, meshes)
+struct GlbClip (name, start, end, chans)
 struct GlbShader (
 	normalScale, occlusion, emissiveStrength, unlit,
 	clearcoatOn, clearcoat, clearcoatRoughness, clearcoatNormal,
@@ -781,6 +785,199 @@ fn glbFillBabylonGroups names starts ends nodeLists nodes =
 	OK
 )
 
+fn glbBindTM bind units =
+(
+	local c0 = [bind[1], bind[2], bind[3]]
+	local c1 = [bind[5], bind[6], bind[7]]
+	local c2 = [bind[9], bind[10], bind[11]]
+	local t = [bind[13], bind[14], bind[15]] * units
+	matrix3 c0 c1 c2 t
+)
+
+fn glbReadSkins f =
+(
+	local skins = #()
+	local skinCount = 0
+	local skinIndex = 0
+	local jointCount = 0
+	local meshCount = 0
+	local jointIndex = 0
+	local meshIndex = 0
+	local nodeIndex = 0
+	local vertCount = 0
+	local influenceCount = 0
+	local influence = 0
+	local bind = #()
+	local joints = #()
+	local meshes = #()
+	local weights = #()
+	local row = #()
+	local b = 0
+	skinCount = readLong f #unsigned
+	skins.count = skinCount
+	for skinIndex = 1 to skinCount do
+	(
+		jointCount = readLong f #unsigned
+		joints = #()
+		joints.count = jointCount
+		for jointIndex = 1 to jointCount do
+		(
+			nodeIndex = readLong f
+			bind = #()
+			bind.count = 16
+			for b = 1 to 16 do bind[b] = readFloat f
+			joints[jointIndex] = GlbSkinJoint nodeIndex:nodeIndex bind:bind
+		)
+		meshCount = readLong f #unsigned
+		meshes = #()
+		meshes.count = meshCount
+		for meshIndex = 1 to meshCount do
+		(
+			nodeIndex = readLong f
+			local meshSlot = readLong f
+			vertCount = readLong f #unsigned
+			weights = #()
+			weights.count = vertCount
+			for vert = 1 to vertCount do
+			(
+				influenceCount = readByte f #unsigned
+				row = #()
+				for influence = 1 to influenceCount do
+				(
+					local jointSlot = readShort f #unsigned
+					local weight = readFloat f
+					append row #(jointSlot, weight)
+				)
+				weights[vert] = row
+			)
+			meshes[meshIndex] = GlbSkinMesh nodeIndex:nodeIndex meshIndex:meshSlot weights:weights
+		)
+		skins[skinIndex] = GlbSkin joints:joints meshes:meshes
+	)
+	skins
+)
+
+fn glbUniqueMesh nodes nodeIndex =
+(
+	local obj = nodes[nodeIndex + 1]
+	local copies = #()
+	local copyObj = undefined
+	if obj == undefined do return obj
+	InstanceMgr.GetInstances obj &copies
+	if copies.count > 1 do
+	(
+		copyObj = copy obj
+		copyObj.name = obj.name
+		copyObj.parent = obj.parent
+		copyObj.transform = obj.transform
+		nodes[nodeIndex + 1] = copyObj
+		delete obj
+		obj = copyObj
+	)
+	obj
+)
+
+fn glbApplySkins nodes skins units poses =
+(
+	local skinIndex = 0
+	local meshIndex = 0
+	local jointIndex = 0
+	local skinItem = undefined
+	local joint = undefined
+	local meshSkin = undefined
+	local obj = undefined
+	local bone = undefined
+	local skinMod = undefined
+	local vertCount = 0
+	local vert = 0
+	local row = #()
+	local boneIds = #()
+	local boneWeights = #()
+	local started = timestamp()
+	local skinnedNodes = #()
+	if skins == undefined or skins.count == 0 do return skinnedNodes
+	for skinIndex = 1 to skins.count do
+	(
+		skinItem = skins[skinIndex]
+		for meshIndex = 1 to skinItem.meshes.count do
+		(
+			meshSkin = skinItem.meshes[meshIndex]
+			if meshSkin.nodeIndex >= 0 and meshSkin.nodeIndex < nodes.count do
+			(
+				obj = glbUniqueMesh nodes meshSkin.nodeIndex
+				if obj != undefined do
+				(
+					obj.parent = undefined
+					obj.transform = matrix3 1
+					append skinnedNodes meshSkin.nodeIndex
+				)
+			)
+		)
+		for jointIndex = 1 to skinItem.joints.count do
+		(
+			joint = skinItem.joints[jointIndex]
+			if joint.nodeIndex >= 0 and joint.nodeIndex < nodes.count do
+			(
+				bone = nodes[joint.nodeIndex + 1]
+				if bone != undefined do bone.transform = glbBindTM joint.bind units
+			)
+		)
+		for meshIndex = 1 to skinItem.meshes.count do
+		(
+			meshSkin = skinItem.meshes[meshIndex]
+			if meshSkin.nodeIndex < 0 or meshSkin.nodeIndex >= nodes.count do continue
+			obj = nodes[meshSkin.nodeIndex + 1]
+			if obj == undefined do continue
+			skinMod = Skin()
+			addModifier obj skinMod
+			select obj
+			max modify mode
+			modPanel.setCurrentObject skinMod
+			for jointIndex = 1 to skinItem.joints.count do
+			(
+				joint = skinItem.joints[jointIndex]
+				if joint.nodeIndex >= 0 and joint.nodeIndex < nodes.count do
+				(
+					bone = nodes[joint.nodeIndex + 1]
+					if bone != undefined do
+						skinOps.addBone skinMod bone (if jointIndex == skinItem.joints.count then 1 else 0)
+				)
+			)
+			update obj
+			vertCount = 0
+			try (vertCount = skinOps.GetNumberVertices skinMod) catch (vertCount = 0)
+			if vertCount != meshSkin.weights.count do
+				format "Skin vertex count is %; expected %.\n" vertCount meshSkin.weights.count
+			if vertCount == meshSkin.weights.count do
+			(
+				for vert = 1 to vertCount do
+				(
+					row = meshSkin.weights[vert]
+					boneIds = #()
+					boneWeights = #()
+					for influence in row do
+					(
+						append boneIds (influence[1] + 1)
+						append boneWeights influence[2]
+					)
+					if boneIds.count > 0 do
+						skinOps.ReplaceVertexWeights skinMod vert boneIds boneWeights
+				)
+			)
+		)
+	)
+	for i = 1 to nodes.count do
+	(
+		if (findItem skinnedNodes (i - 1)) == 0 do
+		(
+			local parentObj = nodes[i].parent
+			glbSetLocal nodes[i] parentObj poses[i].pos poses[i].rot poses[i].scl
+		)
+	)
+	format "Skin step % s\n" (((timestamp()) - started) / 1000.0)
+	skinnedNodes
+)
+
 fn glbBuild =
 (
 	local scriptFile = getThisScriptFilename()
@@ -842,6 +1039,13 @@ fn glbBuild =
 	local groupEnds = #()
 	local groupNodes = #()
 	local groupNode = #()
+	local skins = #()
+	local skinCount = 0
+	local clips = #()
+	local clip = undefined
+	local skinnedNodes = #()
+	local joint = undefined
+	local skinItem = undefined
 
 	if scriptFile == undefined or scriptFile == "" then
 	(
@@ -884,7 +1088,7 @@ fn glbBuild =
 	materialCount = readLong f #unsigned
 	clipCount = readLong f #unsigned
 	fps = readLong f #unsigned
-	if version != 1 then
+	if version != 2 then
 	(
 		print "This scene file is from a different version of the converter."
 		fclose f
@@ -954,6 +1158,7 @@ fn glbBuild =
 	rangeStart = 0.0
 	rangeEnd = 0.0
 	anyClip = false
+	clips = #()
 	for i = 1 to clipCount do
 	(
 		clipName = glbReadString f
@@ -988,15 +1193,29 @@ fn glbBuild =
 			)
 			append clipChans chan
 		)
-		glbApplyClip nodes glbPoses clipChans units
+		append clips (GlbClip name:clipName start:clipStart end:clipEnd chans:clipChans)
+	)
+	skins = #()
+	try (skins = glbReadSkins f) catch (skins = #())
+	skinnedNodes = glbApplySkins nodes skins units glbPoses
+	for clip in clips do
+	(
+		glbApplyClip nodes glbPoses clip.chans units
 		groupNode = #()
-		for chan in clipChans do
+		for chan in clip.chans do
 		(
 			if chan.nodeIndex >= 0 and (findItem groupNode chan.nodeIndex) == 0 do append groupNode chan.nodeIndex
 		)
-		append groupNames clipName
-		append groupStarts clipStart
-		append groupEnds clipEnd
+		for skinItem in skins do
+		(
+			for joint in skinItem.joints do
+			(
+				if joint.nodeIndex >= 0 and (findItem groupNode joint.nodeIndex) == 0 do append groupNode joint.nodeIndex
+			)
+		)
+		append groupNames clip.name
+		append groupStarts clip.start
+		append groupEnds clip.end
 		append groupNodes groupNode
 	)
 	if anyClip do animationRange = interval rangeStart rangeEnd

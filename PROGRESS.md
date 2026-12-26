@@ -1,5 +1,9 @@
 # Progress
 
+## 26 December 2026
+
+Skinned GLBs now arrive in Max with a Skin modifier. Bind pose comes from the inverse bind matrices, with the same axis change and unit scale as the rest of the scene. Weights include later joint sets when present, are normalised per vertex, and drop zeros. The skinned mesh sits unparented at identity. Every joint stays in each Babylon animation group. Tests cover a two-bone GLB and fail if a skinned file writes no Skin data. Non-skinned sample scene hashes were bumped for the version field and the shared MaxScript. Nothing was pushed. The tree is left uncommitted for a manual Max test.
+
 ## 25 December 2026
 
 Packed channel maps are split into greyscale PNG files at conversion time, and Max loads those files as plain Bitmaps. The Babylon 3ds Max exporter can then keep metallic-roughness and occlusion on re-export. Original packed images stay in the zip unchanged. If a packed image cannot be decoded, that slot keeps the earlier Color Correction map. Tests cover a shared ORM, separate metallic-roughness and occlusion, and a GLB with no channel maps. Nothing was pushed. The tree is left uncommitted for a manual Max test.

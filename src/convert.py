@@ -114,6 +114,21 @@ def convert_one(glb_path, output_dir, stem, log, options=None):
             {"clips": len(info.get("clips") or []), "warnings": len(info.get("warnings") or [])},
             None,
         )
+        skins = info.get("skins") or {}
+        if skins.get("skins"):
+            event(
+                "convert",
+                "skin",
+                {"file": os.path.basename(glb_path)},
+                {
+                    "skins": skins.get("skins"),
+                    "joints": skins.get("joints"),
+                    "skinned_vertices": skins.get("skinned_vertices"),
+                    "max_influences": skins.get("max_influences"),
+                    "time": skins.get("time"),
+                },
+                None,
+            )
         _log_animation(info, log)
         try:
             original_names = applied.get("original_names") if applied else None

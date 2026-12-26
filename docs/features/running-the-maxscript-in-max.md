@@ -6,4 +6,4 @@ Open 3ds Max 2023. Choose **Scripting > Run Script** and pick the `.ms` file.
 
 The script adds the GLB objects to the scene that is already open. Existing objects stay. There is no FBX to import, and no importer plugin to install.
 
-The Listener reports materials, animation clips, and whether Babylon animation groups were added.
+The Listener reports materials, animation clips, and whether Babylon animation groups were added. A skinned GLB also reports the Skin step time.

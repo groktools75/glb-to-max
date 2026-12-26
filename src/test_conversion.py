@@ -28,6 +28,9 @@ def main():
     test_separate_mr_and_ao_channel_maps()
     test_no_channel_maps_stay_byte_identical()
     test_channel_slot_uses_bitmap_when_grey_file_exists()
+    test_skinned_two_bone_round_trip()
+    test_skinned_glb_writes_skin_data()
+    test_non_skinned_bin_matches_except_version()
     print("PASS")
 
 
@@ -431,6 +434,7 @@ class _GlbBuilder:
         self.textures = []
         self.images = []
         self.animations = []
+        self.skins = []
 
     def _view(self, data, target=None):
         while len(self.buf) % 4:
@@ -558,6 +562,8 @@ class _GlbBuilder:
         }
         if self.animations:
             gltf["animations"] = self.animations
+        if self.skins:
+            gltf["skins"] = self.skins
         payload = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
         while len(payload) % 4:
             payload += b" "
@@ -610,7 +616,7 @@ def _check_scene(data):
     reader = _Reader(data)
     assert reader.raw(8) == b"GLBMAX01"
     version, node_count, mesh_count, material_count, clip_count, fps = reader.unpack("<6I")
-    assert version == 1
+    assert version == 2
     assert fps == 30
     materials = [_read_material(reader) for _ in range(material_count)]
     meshes = [_read_mesh(reader) for _ in range(mesh_count)]
@@ -844,7 +850,7 @@ def test_smart_names_off_matches_sample():
     stored_members = _zip_member_hashes(stored)
     print("sha256 before", before)
     print("member hashes after", after_members)
-    assert before.startswith("E56C9AAB315C127F"), before
+    assert before.startswith("E3911D182750EDFB"), before
     assert after_members == stored_members, (after_members, stored_members)
     print("Smart names off ok")
 
@@ -1120,7 +1126,7 @@ def test_shared_orm_channel_maps():
     reader = _Reader(scene)
     assert reader.raw(8) == b"GLBMAX01"
     version = reader.unpack("<I")[0]
-    assert version == 1
+    assert version == 2
     print("Shared ORM channel maps ok", zip_path)
 
 
@@ -1190,7 +1196,8 @@ def test_no_channel_maps_stay_byte_identical():
     zip_path = convert_one_sample(source, folder, lines)
     after = _zip_member_hashes(zip_path)
     stored_members = _zip_member_hashes(stored)
-    assert after["sample.bin"] == "9602A150227E8972069F5E0C72BAC4B945C93CCA0598797ECF3BF268B9258AF7"
+    assert after["sample.bin"] == "F7E4ECF8105CB2698E75DA222A2C3BBD2F747A961E497F698EEA2376AFBDE961"
+    assert after["sample.ms"] == "A2BB5767049C713C9B6D837F62DA330D5D437AA11FCB8BB26AB3B3A7F41ADCDA"
     assert after["CratePaint_l.png"] == "89F5222343C6B55BABE705636FF5CAF285FA8EC599AC828812909EBC234FBBBD"
     assert after["WindowGlass_l.png"] == "7D91BC06644F1595912FD1CF219C446DFD89BF363FBEAFC102ADEC984B3B8376"
     assert after["sample.bin"] == stored_members["sample.bin"]
@@ -1203,6 +1210,367 @@ def test_no_channel_maps_stay_byte_identical():
     _assert_script_channel_bitmaps(script)
     digest = hashlib.sha256(open(zip_path, "rb").read()).hexdigest().upper()
     print("No channel maps ok", digest)
+
+
+def test_skinned_two_bone_round_trip():
+    print("Skinned two-bone round trip")
+    folder = tempfile.mkdtemp(prefix="glb_skin_")
+    glb_path = os.path.join(folder, "two_bone.glb")
+    _write_two_bone_glb(glb_path)
+    lines = []
+    from convert import convert_one
+
+    zip_path = convert_one(glb_path, folder, "two_bone", lines.append)
+    text = "\n".join(lines)
+    assert os.path.isfile(zip_path), text
+    assert "Bones are not built" not in text, text
+    with zipfile.ZipFile(zip_path) as archive:
+        scene = archive.read("two_bone.bin")
+        script = archive.read("two_bone.ms").decode("utf-8-sig")
+    skins, nodes, meshes = _read_scene_skins(scene)
+    assert len(skins) == 1, skins
+    skin = skins[0]
+    assert len(skin["joints"]) == 2, skin["joints"]
+    names = [node["name"] for node in nodes]
+    assert names[skin["joints"][0]["node"]] == "BoneA", names
+    assert names[skin["joints"][1]["node"]] == "BoneB", names
+    # Bind comes from inverseBindMatrices, not the rest translation on BoneB.
+    bind_b = skin["joints"][1]["bind"]
+    assert abs(bind_b[12] - 0.0) < 1e-5, bind_b
+    assert abs(bind_b[13] - 0.0) < 1e-5, bind_b
+    assert abs(bind_b[14] - 1.0) < 1e-5, bind_b
+    mesh_node = skin["meshes"][0]
+    assert names[mesh_node["node"]] == "SkinMesh", names
+    weights = mesh_node["weights"]
+    assert len(weights) == 3, weights
+    assert weights[0] == [(0, 1.0)], weights[0]
+    assert len(weights[1]) == 2, weights[1]
+    assert weights[1][0][0] == 0 and abs(weights[1][0][1] - 0.5) < 1e-5, weights[1]
+    assert weights[1][1][0] == 1 and abs(weights[1][1][1] - 0.5) < 1e-5, weights[1]
+    assert weights[2] == [(1, 1.0)], weights[2]
+    assert "skinOps.ReplaceVertexWeights" in script
+    assert "Skin()" in script
+    assert "local skin =" not in script
+    assert "local skinItem =" in script
+    frames = (0.0, 15.0, 30.0)
+    expected = {
+        0.0: [(0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 2.0)],
+        15.0: [(0.0, 0.0, 0.0), (0.17677669, 0.0, 1.0732233), (0.0, 0.0, 2.0)],
+        30.0: [(0.0, 0.0, 0.0), (0.25, 0.0, 1.25), (0.0, 0.0, 2.0)],
+    }
+    for frame in frames:
+        posed = _reference_skin(glb_path, frame)
+        for got, want in zip(posed, expected[frame]):
+            assert _near(got, want), (frame, got, want)
+    print("Skinned two-bone round trip ok")
+
+
+def test_skinned_glb_writes_skin_data():
+    print("Skinning guard")
+    folder = tempfile.mkdtemp(prefix="glb_skin_guard_")
+    glb_path = os.path.join(folder, "two_bone.glb")
+    _write_two_bone_glb(glb_path)
+    lines = []
+    from convert import convert_one
+
+    zip_path = convert_one(glb_path, folder, "two_bone", lines.append)
+    with zipfile.ZipFile(zip_path) as archive:
+        scene = archive.read("two_bone.bin")
+        script = archive.read("two_bone.ms").decode("utf-8-sig")
+    skins, _nodes, _meshes = _read_scene_skins(scene)
+    assert skins, "skinned GLB wrote no Skin modifier data"
+    assert skins[0]["meshes"][0]["weights"], "skinned GLB wrote no vertex weights"
+    assert "skinOps.ReplaceVertexWeights" in script
+    assert "glbApplySkins" in script
+    fox = r"D:\Dungeon\Phoenix\Tools\ToolTest\Fox.glb"
+    if os.path.isfile(fox):
+        fox_zip = convert_one(fox, folder, "Fox", [].append)
+        with zipfile.ZipFile(fox_zip) as archive:
+            fox_skins, _fox_nodes, fox_meshes = _read_scene_skins(archive.read("Fox.bin"))
+        assert fox_skins, "Fox.glb wrote no Skin modifier data"
+        assert len(fox_skins[0]["joints"]) == 24
+        assert len(fox_skins[0]["meshes"][0]["weights"]) == 1728
+        assert len(fox_meshes[0]["positions"]) == 1728
+    print("Skinning guard ok")
+
+
+def test_non_skinned_bin_matches_except_version():
+    print("Non-skinned bin version bump")
+    import hashlib
+
+    folder = tempfile.mkdtemp(prefix="glb_noskin_ver_")
+    source = _sample_glb()
+    zip_path = convert_one_sample(source, folder, [])
+    with zipfile.ZipFile(zip_path) as archive:
+        blob = archive.read("sample.bin")
+    assert blob[:8] == b"GLBMAX01"
+    version = struct.unpack_from("<I", blob, 8)[0]
+    assert version == 2, version
+    digest = hashlib.sha256(blob[12:]).hexdigest().upper()
+    assert digest == "F579BD6BAD3BB4A26375FD389E66F584A31028DB086B7E37B7DCC4822B820186", digest
+    print("Non-skinned bin version bump ok", digest)
+
+
+def _write_two_bone_glb(path):
+    builder = _GlbBuilder()
+    material = builder.add_material("SkinMat", [0.8, 0.4, 0.2, 1.0], 0.0, 0.5, "OPAQUE")
+    positions = ((0.0, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, 1.0, 0.0))
+    mesh = builder.add_mesh(positions, material)
+    # Un-normalised JOINTS_0/WEIGHTS_0 plus JOINTS_1/WEIGHTS_1 on the middle vertex.
+    joints0 = (0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
+    weights0 = (2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    joints1 = (0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0)
+    weights1 = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
+    prim = builder.meshes[mesh]["primitives"][0]
+    j0 = builder._view(struct.pack("<12H", *joints0), 34962)
+    w0 = builder._view(struct.pack("<12f", *weights0), 34962)
+    j1 = builder._view(struct.pack("<12H", *joints1), 34962)
+    w1 = builder._view(struct.pack("<12f", *weights1), 34962)
+    prim["attributes"]["JOINTS_0"] = builder._accessor(j0, 5123, "VEC4", 3)
+    prim["attributes"]["WEIGHTS_0"] = builder._accessor(w0, 5126, "VEC4", 3)
+    prim["attributes"]["JOINTS_1"] = builder._accessor(j1, 5123, "VEC4", 3)
+    prim["attributes"]["WEIGHTS_1"] = builder._accessor(w1, 5126, "VEC4", 3)
+    # Bind: BoneA at origin, BoneB at y=1. Rest: BoneB at y=2, so IBM is the source of bind.
+    ibm = [
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1,
+    ]
+    ibm_view = builder._view(struct.pack("<32f", *ibm))
+    ibm_acc = builder._accessor(ibm_view, 5126, "MAT4", 2)
+    root = builder.add_node("MoveRoot")
+    bone_a = builder.add_node("BoneA")
+    bone_b = builder.add_node("BoneB", translation=(0.0, 2.0, 0.0))
+    mesh_node = builder.add_node("SkinMesh", mesh=mesh, translation=(3.0, 0.0, 0.0))
+    builder.nodes[mesh_node]["skin"] = 0
+    builder.nodes[root]["children"] = [bone_a, mesh_node]
+    builder.nodes[bone_a]["children"] = [bone_b]
+    builder.skins.append({
+        "joints": [bone_a, bone_b],
+        "inverseBindMatrices": ibm_acc,
+        "skeleton": bone_a,
+    })
+    builder.add_animation(
+        "Bend",
+        bone_b,
+        "rotation",
+        (0.0, 1.0),
+        ((0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.70710677, 0.70710677)),
+        "VEC4",
+    )
+    with open(path, "wb") as handle:
+        handle.write(builder.pack([root]))
+
+
+def _read_scene_skins(data):
+    reader = _Reader(data)
+    assert reader.raw(8) == b"GLBMAX01"
+    version, node_count, mesh_count, material_count, clip_count, fps = reader.unpack("<6I")
+    assert version == 2, version
+    assert fps == 30
+    for _ in range(material_count):
+        _read_material(reader)
+    meshes = [_read_mesh(reader) for _ in range(mesh_count)]
+    nodes = [_read_node(reader) for _ in range(node_count)]
+    for _ in range(clip_count):
+        _read_clip(reader)
+    skin_count = reader.unpack("<I")[0]
+    skins = []
+    for _ in range(skin_count):
+        joint_count = reader.unpack("<I")[0]
+        joints = []
+        for _joint in range(joint_count):
+            node = reader.unpack("<i")[0]
+            bind = reader.unpack("<16f")
+            joints.append({"node": node, "bind": bind})
+        mesh_count_skin = reader.unpack("<I")[0]
+        skinned = []
+        for _mesh in range(mesh_count_skin):
+            node, mesh_index, vert_count = reader.unpack("<iiI")
+            weights = []
+            for _vert in range(vert_count):
+                influence_count = reader.unpack("<B")[0]
+                row = []
+                for _inf in range(influence_count):
+                    joint_slot, weight = reader.unpack("<Hf")
+                    row.append((joint_slot, weight))
+                weights.append(row)
+            skinned.append({"node": node, "mesh": mesh_index, "weights": weights})
+        skins.append({"joints": joints, "meshes": skinned})
+    assert reader.offset == len(data), (reader.offset, len(data))
+    return skins, nodes, meshes
+
+
+def _reference_skin(glb_path, frame):
+    """glTF linear blend skinning, then the same Y-up to Z-up swap as Max."""
+    from gltf_read import _parse_glb, _read_file
+    from max_scene import _accessor, gltf_to_max_vec
+
+    gltf, blob = _parse_glb(_read_file(glb_path))
+    nodes = gltf["nodes"]
+    skin = gltf["skins"][0]
+    ibm_rows = _accessor(gltf, blob, skin["inverseBindMatrices"])
+    ibms = [_mat4_from_gltf(row) for row in ibm_rows]
+    worlds = _joint_worlds_at_frame(gltf, blob, frame)
+    mesh_index = None
+    for node in nodes:
+        if node.get("skin") == 0:
+            mesh_index = node["mesh"]
+            break
+    primitive = gltf["meshes"][mesh_index]["primitives"][0]
+    attrs = primitive["attributes"]
+    positions = _accessor(gltf, blob, attrs["POSITION"])
+    joints0 = _accessor(gltf, blob, attrs["JOINTS_0"])
+    weights0 = _accessor(gltf, blob, attrs["WEIGHTS_0"])
+    joints1 = _accessor(gltf, blob, attrs["JOINTS_1"]) if "JOINTS_1" in attrs else None
+    weights1 = _accessor(gltf, blob, attrs["WEIGHTS_1"]) if "WEIGHTS_1" in attrs else None
+    posed = []
+    for index, point in enumerate(positions):
+        influences = []
+        for joint, weight in zip(joints0[index], weights0[index]):
+            if weight > 0.0:
+                influences.append((int(joint), float(weight)))
+        if joints1 is not None:
+            for joint, weight in zip(joints1[index], weights1[index]):
+                if weight > 0.0:
+                    influences.append((int(joint), float(weight)))
+        total = sum(weight for _joint, weight in influences)
+        if total > 0.0:
+            influences = [(joint, weight / total) for joint, weight in influences]
+        out = [0.0, 0.0, 0.0]
+        src = [float(point[0]), float(point[1]), float(point[2]), 1.0]
+        for joint, weight in influences:
+            node = skin["joints"][joint]
+            matrix = _mat4_mul(worlds[node], ibms[joint])
+            moved = _mat4_vec(matrix, src)
+            out[0] += weight * moved[0]
+            out[1] += weight * moved[1]
+            out[2] += weight * moved[2]
+        posed.append(gltf_to_max_vec(*out))
+    return posed
+
+
+def _joint_worlds_at_frame(gltf, blob, frame):
+    from max_scene import FPS, _accessor
+
+    nodes = gltf["nodes"]
+    parents = {}
+    for index, node in enumerate(nodes):
+        for child in node.get("children") or []:
+            parents[child] = index
+    local = [_node_matrix_at_frame(gltf, blob, index, frame) for index in range(len(nodes))]
+    worlds = [None] * len(nodes)
+
+    def world(index):
+        if worlds[index] is None:
+            if index in parents:
+                worlds[index] = _mat4_mul(world(parents[index]), local[index])
+            else:
+                worlds[index] = local[index]
+        return worlds[index]
+
+    for index in range(len(nodes)):
+        world(index)
+    return worlds
+
+
+def _node_matrix_at_frame(gltf, blob, index, frame):
+    from max_scene import FPS, _accessor
+
+    node = gltf["nodes"][index]
+    translation = list(node.get("translation") or [0.0, 0.0, 0.0])
+    rotation = list(node.get("rotation") or [0.0, 0.0, 0.0, 1.0])
+    scale = list(node.get("scale") or [1.0, 1.0, 1.0])
+    time = float(frame) / float(FPS)
+    for animation in gltf.get("animations") or []:
+        for channel in animation.get("channels") or []:
+            target = channel.get("target") or {}
+            if target.get("node") != index:
+                continue
+            sampler = animation["samplers"][channel.get("sampler", 0)]
+            times = [item[0] for item in _accessor(gltf, blob, sampler["input"])]
+            values = _accessor(gltf, blob, sampler["output"])
+            sampled = _sample_channel(times, values, time, target.get("path"))
+            if sampled is None:
+                continue
+            if target.get("path") == "translation":
+                translation = sampled
+            elif target.get("path") == "rotation":
+                rotation = sampled
+            elif target.get("path") == "scale":
+                scale = sampled
+    return _trs_matrix(translation, rotation, scale)
+
+
+def _sample_channel(times, values, time, path):
+    if not times:
+        return None
+    if time <= times[0]:
+        value = values[0]
+    elif time >= times[-1]:
+        value = values[-1]
+    else:
+        value = values[-1]
+        for index in range(len(times) - 1):
+            if times[index] <= time <= times[index + 1]:
+                span = times[index + 1] - times[index]
+                u = 0.0 if span <= 1e-8 else (time - times[index]) / span
+                a = values[index]
+                b = values[index + 1]
+                if path == "rotation":
+                    value = _slerp(a, b, u)
+                else:
+                    value = tuple(a[i] + (b[i] - a[i]) * u for i in range(len(a)))
+                break
+    return [float(item) for item in value]
+
+
+def _slerp(a, b, u):
+    ax, ay, az, aw = [float(v) for v in a]
+    bx, by, bz, bw = [float(v) for v in b]
+    dot = ax * bx + ay * by + az * bz + aw * bw
+    if dot < 0.0:
+        bx, by, bz, bw, dot = -bx, -by, -bz, -bw, -dot
+    if dot > 0.9995:
+        out = (ax + (bx - ax) * u, ay + (by - ay) * u, az + (bz - az) * u, aw + (bw - aw) * u)
+    else:
+        theta = math.acos(max(-1.0, min(1.0, dot)))
+        sine = math.sin(theta)
+        wa = math.sin((1.0 - u) * theta) / sine
+        wb = math.sin(u * theta) / sine
+        out = (ax * wa + bx * wb, ay * wa + by * wb, az * wa + bz * wb, aw * wa + bw * wb)
+    length = math.sqrt(sum(item * item for item in out)) or 1.0
+    return tuple(item / length for item in out)
+
+
+def _trs_matrix(translation, rotation, scale):
+    x, y, z, w = rotation
+    xx, yy, zz = x * x, y * y, z * z
+    xy, xz, yz = x * y, x * z, y * z
+    wx, wy, wz = w * x, w * y, w * z
+    sx, sy, sz = scale
+    return [
+        [(1 - 2 * (yy + zz)) * sx, (2 * (xy - wz)) * sy, (2 * (xz + wy)) * sz, translation[0]],
+        [(2 * (xy + wz)) * sx, (1 - 2 * (xx + zz)) * sy, (2 * (yz - wx)) * sz, translation[1]],
+        [(2 * (xz - wy)) * sx, (2 * (yz + wx)) * sy, (1 - 2 * (xx + yy)) * sz, translation[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+
+def _mat4_from_gltf(values):
+    flat = [float(item) for item in values]
+    return [[flat[c * 4 + r] for c in range(4)] for r in range(4)]
+
+
+def _mat4_mul(a, b):
+    out = [[0.0] * 4 for _ in range(4)]
+    for i in range(4):
+        for j in range(4):
+            out[i][j] = sum(a[i][k] * b[k][j] for k in range(4))
+    return out
+
+
+def _mat4_vec(matrix, vector):
+    return [sum(matrix[i][k] * vector[k] for k in range(4)) for i in range(4)]
 
 
 def test_channel_slot_uses_bitmap_when_grey_file_exists():

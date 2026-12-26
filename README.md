@@ -56,6 +56,7 @@ If the key is missing or the request fails, conversion still finishes with the o
 - Packed maps are split into greyscale files so the Babylon exporter can read them
 - Glass (blend) materials
 - Animation clips, laid one after another on one 30 fps timeline
+- Skinned meshes, with a Skin modifier that follows the GLB joints
 - Babylon animation groups, if Max2Babylon is installed
 
 ## Known limits

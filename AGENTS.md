@@ -14,6 +14,7 @@ Before changing or testing a feature, read the matching file in `docs/features/`
 - Run the MaxScript in Max: `docs/features/running-the-maxscript-in-max.md`
 - Materials: `docs/features/materials.md`
 - Animation and Babylon groups: `docs/features/animation-and-babylon-groups.md`
+- Skinning: `docs/features/skinning.md`
 - Settings: `docs/features/settings.md`
 - Smart names: `docs/features/smart-names.md`
 - End-to-end journey: `docs/features/flows.md`
